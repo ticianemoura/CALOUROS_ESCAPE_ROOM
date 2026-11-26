@@ -1,0 +1,1381 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#000000">
+<title>Calouros - Escape UTFPR</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: sans-serif;
+    overflow: hidden;
+    touch-action: none;
+  }
+  #gameCanvas {
+    display: block;
+    max-width: 100vw;
+    max-height: 100vh;
+    image-rendering: pixelated;
+    cursor: pointer;
+    touch-action: none;
+  }
+  #loading {
+    color: #fff;
+    font-size: 20px;
+    text-align: center;
+    padding: 20px;
+  }
+  #mobileControls {
+    display: none;
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: rgba(0,0,0,0.85);
+    padding: 8px;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: center;
+    z-index: 100;
+  }
+  .mobileBtn {
+    background: #1c1f24;
+    color: #fff;
+    border: 1px solid #5a6473;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-size: 15px;
+    touch-action: manipulation;
+    cursor: pointer;
+    min-width: 60px;
+  }
+  .mobileBtn:active { background: #3a3f4a; }
+  @media (max-width: 900px) {
+    #mobileControls { display: flex; }
+  }
+</style>
+</head>
+<body>
+<div id="loading">Carregando Calouros — Escape UTFPR…</div>
+<canvas id="gameCanvas" style="display:none"></canvas>
+<div id="mobileControls"></div>
+
+<script>
+// =====================================================================
+// CALOUROS — ESCAPE UTFPR  |  Versão Web HTML5
+// Portado de Python/Pygame para JavaScript/Canvas
+// =====================================================================
+
+const LARGURA = 1200, ALTURA = 675;
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = LARGURA;
+canvas.height = ALTURA;
+
+// Escala para caber na tela
+function resizeCanvas() {
+  const scaleX = window.innerWidth / LARGURA;
+  const scaleY = window.innerHeight / ALTURA;
+  const scale = Math.min(scaleX, scaleY);
+  canvas.style.width  = (LARGURA * scale) + 'px';
+  canvas.style.height = (ALTURA  * scale) + 'px';
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// =====================================================================
+// CORES
+// =====================================================================
+const COR = {
+  BRANCO:      '#ffffff',
+  CINZA_CLARO: '#c8c8c8',
+  CINZA_PAINEL:'#1c1f24',
+  BORDA_PAINEL:'#5a6473',
+  PAPEL:       '#f2ead6',
+  TINTA:       '#231e19',
+  PRETO:       '#000000',
+  VERDE:       '#2ea043',
+  VERMELHO:    '#d23737',
+  AMARELO:     '#e6be46',
+};
+
+// =====================================================================
+// FONTES (carregadas via FontFace API)
+// =====================================================================
+const fontes = {};
+let fontesCarregadas = 0;
+const totalFontes = 4;
+
+async function carregarFontes() {
+  const lista = [
+    ['Punk',         'assets/fontes/1 Punk.ttf'],
+    ['OldNewspaper', 'assets/fontes/OldNewspaperTypes.ttf'],
+    ['Tequila',      'assets/fontes/TEQUILA_.TTF'],
+    ['Dirt',         'assets/fontes/DIRTL___.TTF'],
+  ];
+  for (const [nome, url] of lista) {
+    try {
+      const f = new FontFace(nome, `url('${url}')`);
+      await f.load();
+      document.fonts.add(f);
+      fontes[nome] = nome;
+    } catch (e) {
+      fontes[nome] = 'serif';
+    }
+  }
+}
+
+// =====================================================================
+// ÁUDIO
+// =====================================================================
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx = null;
+let somAtivo = true;
+let musicaAtual = null;
+let musicaSource = null;
+let musicaBuffer = null;
+let musicaGain = null;
+const bufferCache = {};
+
+function getAudioCtx() {
+  if (!audioCtx) {
+    audioCtx = new AudioCtx();
+    musicaGain = audioCtx.createGain();
+    musicaGain.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+
+async function carregarAudio(url) {
+  if (bufferCache[url]) return bufferCache[url];
+  try {
+    const ctx2 = getAudioCtx();
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const arrayBuf = await resp.arrayBuffer();
+    const buf = await ctx2.decodeAudioData(arrayBuf);
+    bufferCache[url] = buf;
+    return buf;
+  } catch(e) { return null; }
+}
+
+// Sons (OGG preferido; WAV como fallback para efeitos)
+const SONS = {
+  mystery:      ['assets/sons/mystery.ogg'],
+  hbs:          ['assets/sons/hbs.ogg'],
+  ghost:        ['assets/sons/ghost.wav'],
+  heartbeatFast:['assets/sons/heartbeat_fast.wav'],
+  heartbeatSlow:['assets/sons/heartbeat_slow.wav'],
+  intensedoor:  ['assets/sons/intensedoor.ogg'],
+  policesound:  ['assets/sons/policesound.ogg'],
+  scream:       ['assets/sons/scream.wav'],
+  talking:      ['assets/sons/talking.wav'],
+};
+
+async function tocarFaixa(chave, volume=0.7) {
+  if (!somAtivo) return;
+  const ctx2 = getAudioCtx();
+  if (musicaAtual === chave && musicaSource) return;
+  pararFaixa();
+  const urls = SONS[chave];
+  if (!urls) return;
+  for (const url of urls) {
+    const buf = await carregarAudio(url);
+    if (!buf) continue;
+    musicaBuffer = buf;
+    musicaSource = ctx2.createBufferSource();
+    musicaSource.buffer = buf;
+    musicaSource.loop = true;
+    musicaGain.gain.setValueAtTime(volume, ctx2.currentTime);
+    musicaSource.connect(musicaGain);
+    musicaSource.start(0);
+    musicaAtual = chave;
+    return;
+  }
+}
+
+function pararFaixa() {
+  if (musicaSource) { try { musicaSource.stop(); } catch(e){} musicaSource = null; }
+  musicaAtual = null;
+}
+
+async function tocarEfeito(chave, volume=0.75) {
+  if (!somAtivo) return;
+  const ctx2 = getAudioCtx();
+  const urls = SONS[chave];
+  if (!urls) return;
+  for (const url of urls) {
+    const buf = await carregarAudio(url);
+    if (!buf) continue;
+    const src = ctx2.createBufferSource();
+    src.buffer = buf;
+    const gain = ctx2.createGain();
+    gain.gain.setValueAtTime(volume, ctx2.currentTime);
+    src.connect(gain);
+    gain.connect(ctx2.destination);
+    src.start(0);
+    return;
+  }
+}
+
+function alternarSom() {
+  somAtivo = !somAtivo;
+  if (!audioCtx) return;
+  if (!somAtivo) {
+    musicaGain.gain.setValueAtTime(0, audioCtx.currentTime);
+  } else {
+    musicaGain.gain.setValueAtTime(volumeAtual, audioCtx.currentTime);
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  }
+}
+let volumeAtual = 0.7;
+
+// =====================================================================
+// IMAGENS
+// =====================================================================
+const imgCache = {};
+function carregarImagem(url) {
+  if (imgCache[url]) return imgCache[url];
+  const img = new Image();
+  img.src = url;
+  imgCache[url] = img;
+  return img;
+}
+
+const IMAGENS = {
+  sala2:              'assets/imagens/sala2.jpeg',
+  sala:               'assets/imagens/sala.jpg',
+  sala1:              'assets/imagens/sala1.jpeg',
+  corredor1:          'assets/imagens/corredor1.jpeg',
+  corredor2:          'assets/imagens/corredor2.jpeg',
+  corredor3:          'assets/imagens/corredor3.jpeg',
+  elevador:           'assets/imagens/elevador.jpeg',
+  entrada:            'assets/imagens/entrada.jpeg',
+  escada1:            'assets/imagens/escada1.jpeg',
+  escada2:            'assets/imagens/escada2.jpeg',
+  escada3:            'assets/imagens/escada3.jpeg',
+  laboratorio:        'assets/imagens/laboratorio.jpeg',
+  saidadeemergencia:  'assets/imagens/saidadeemergencia.jpeg',
+  blocoe:             'assets/imagens/blocoe.jpeg',
+  blocoe2:            'assets/imagens/blocoe2.jpeg',
+  utfprs2:            'assets/imagens/utfprs2.jpeg',
+};
+
+// Pre-load all images
+for (const [k, v] of Object.entries(IMAGENS)) carregarImagem(v);
+
+// Cache de fundos embaçados (offscreen canvas)
+const fundoCache = {};
+function getFundoEmbacado(nomeKey, blur=7, escurecer=165) {
+  const key = nomeKey + '_' + blur + '_' + escurecer;
+  if (fundoCache[key]) return fundoCache[key];
+  const url = IMAGENS[nomeKey];
+  if (!url) return null;
+  const img = imgCache[url];
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+
+  const off = document.createElement('canvas');
+  off.width = LARGURA; off.height = ALTURA;
+  const oc = off.getContext('2d');
+  // Desfoque via downscale + upscale
+  oc.drawImage(img, 0, 0, LARGURA / blur, ALTURA / blur);
+  oc.drawImage(off, 0, 0, LARGURA / blur, ALTURA / blur, 0, 0, LARGURA, ALTURA);
+  // Camada escura
+  oc.fillStyle = `rgba(0,0,0,${escurecer/255})`;
+  oc.fillRect(0, 0, LARGURA, ALTURA);
+  fundoCache[key] = off;
+  return off;
+}
+
+function desenharFundo(nomeKey, blur=7, escurecer=165) {
+  // Tenta múltiplas chaves (compatibilidade com o código Python)
+  const tentativas = [nomeKey];
+  // Remove extensão e tenta
+  const semExt = nomeKey.replace(/\.(jpeg|jpg|png)$/i,'');
+  if (!tentativas.includes(semExt)) tentativas.push(semExt);
+
+  for (const t of tentativas) {
+    const off = getFundoEmbacado(t, blur, escurecer);
+    if (off) { ctx.drawImage(off, 0, 0); return; }
+    // Tenta encontrar chave parcial
+    for (const k of Object.keys(IMAGENS)) {
+      if (k.includes(t) || t.includes(k)) {
+        const off2 = getFundoEmbacado(k, blur, escurecer);
+        if (off2) { ctx.drawImage(off2, 0, 0); return; }
+      }
+    }
+  }
+}
+
+// =====================================================================
+// SPRITES — desenhados via Canvas 2D (port fiel do Python)
+// =====================================================================
+const ESCALA_SPR = 4;
+
+const TONS_PELE = {
+  branco: [240, 200, 160],
+  pardo:  [190, 135,  90],
+  negro:  [112,  72,  50],
+};
+const CORES_CABELO_MAP = {
+  preto:    [28,  20,  18],
+  castanho: [80,  52,  34],
+  loiro:    [220, 180, 90],
+  ruivo:    [170, 70,  35],
+};
+const CABELO_PADRAO = { branco: 'castanho', pardo: 'preto', negro: 'preto' };
+const ESTILOS_CABELO = ['curto', 'rabo', 'cacheado'];
+
+const CAMISA   = [60, 110, 200];
+const CALCA    = [50,  50,  90];
+const SAPATO   = [30,  30,  30];
+const MOCHILA  = [200, 70,  60];
+
+const PELE_ZUMBI  = [120, 170, 110];
+const CAMISA_ZUMBI= [110, 100, 120];
+const CALCA_ZUMBI = [70,  80,  70];
+const OLHO_ZUMBI  = [220, 30,   30];
+const SANGUE      = [140, 20,   20];
+
+function rgb(c) { return `rgb(${c[0]},${c[1]},${c[2]})`; }
+function clarear(c, q=25) { return c.map(x => Math.min(255, x+q)); }
+
+function criarOffscreen(w, h) {
+  const o = document.createElement('canvas');
+  o.width = w; o.height = h;
+  return o;
+}
+
+function _r(oc, cor, x, y, w, h) {
+  oc.fillStyle = rgb(cor);
+  oc.fillRect(x, y, w, h);
+}
+
+function _ampliar(src) {
+  const w = src.width, h = src.height;
+  const dst = criarOffscreen(w * ESCALA_SPR, h * ESCALA_SPR);
+  const dc = dst.getContext('2d');
+  dc.imageSmoothingEnabled = false;
+  dc.drawImage(src, 0, 0, w * ESCALA_SPR, h * ESCALA_SPR);
+  return dst;
+}
+
+function _desenharCabelo(oc, estilo, cor, y0, raboDx) {
+  const brilho = clarear(cor);
+  if (estilo === 'cacheado') {
+    _r(oc,cor,4,1+y0,8,2); _r(oc,cor,5,0+y0,2,1); _r(oc,cor,8,0+y0,2,1);
+    _r(oc,cor,4,3+y0,2,3); _r(oc,cor,3,2+y0,1,2);
+    _r(oc,brilho,6,1+y0,1,1); _r(oc,brilho,9,2+y0,1,1); _r(oc,brilho,4,4+y0,1,1);
+  } else if (estilo === 'rabo') {
+    _r(oc,cor,5,0+y0,6,2); _r(oc,cor,5,1+y0,1,4); _r(oc,cor,3,2+y0,2,2);
+    _r(oc,cor,2+raboDx,3+y0,2,3);
+    _r(oc,[220,60,90],4,2+y0,1,1);
+    _r(oc,brilho,7,0+y0,2,1);
+  } else {
+    _r(oc,cor,5,0+y0,6,2); _r(oc,cor,5,1+y0,1,3);
+  }
+}
+
+function _desenharCalouro(pernaT, pernaF, bob, braco, pele, estilo, corCabelo) {
+  const src = criarOffscreen(16, 24);
+  const oc = src.getContext('2d');
+  const y0 = bob + 1;
+  _r(oc,MOCHILA,2,8+y0,3,6);
+  _r(oc,CALCA,5+pernaT,15+y0,2,7-y0); _r(oc,SAPATO,5+pernaT,22,3,2);
+  _r(oc,CALCA,9+pernaF,15+y0,2,7-y0); _r(oc,SAPATO,9+pernaF,22,3,2);
+  _r(oc,CAMISA,5,7+y0,6,8);
+  _r(oc,pele,7+braco,9+y0,2,5);
+  _r(oc,pele,5,1+y0,6,6);
+  _r(oc,[255,255,255],8,3+y0,1,1);
+  _r(oc,[0,0,0],9,3+y0,1,1);
+  _desenharCabelo(oc, estilo, corCabelo, y0, Math.trunc(braco/2));
+  return _ampliar(src);
+}
+
+function criarFramesCalouro(tom='branco', cabelo='curto', corCabelo=null) {
+  const pele = TONS_PELE[tom] || TONS_PELE.branco;
+  if (!corCabelo) corCabelo = CABELO_PADRAO[tom];
+  const cor = CORES_CABELO_MAP[corCabelo] || CORES_CABELO_MAP.castanho;
+  const d = (pt,pf,bob,braco) => _desenharCalouro(pt,pf,bob,braco,pele,cabelo,cor);
+  return {
+    parado:  [d(0,0,0,0), d(0,0,1,0)],
+    andando: [d(-2,2,0,2), d(0,0,-1,0), d(2,-2,0,-2), d(0,0,-1,0)],
+  };
+}
+
+function _desenharZumbi(pernaT, pernaF, bob, bracoY) {
+  const src = criarOffscreen(16, 24);
+  const oc = src.getContext('2d');
+  const y0 = bob;
+  _r(oc,CALCA_ZUMBI,5+pernaT,15+y0,2,7-y0); _r(oc,SAPATO,5+pernaT,22,3,2);
+  _r(oc,CALCA_ZUMBI,9+pernaF,15+y0,2,7-y0); _r(oc,SAPATO,9+pernaF,22,3,2);
+  _r(oc,CAMISA_ZUMBI,5,7+y0,6,8);
+  _r(oc,PELE_ZUMBI,5,13+y0,2,2); _r(oc,SANGUE,8,10+y0,2,2);
+  _r(oc,PELE_ZUMBI,10,8+y0+bracoY,6,2); _r(oc,PELE_ZUMBI,10,11+y0+bracoY,5,2);
+  _r(oc,PELE_ZUMBI,6,1+y0,6,6);
+  _r(oc,[40,50,40],6,0+y0,5,2);
+  _r(oc,OLHO_ZUMBI,10,3+y0,1,2); _r(oc,SANGUE,9,6+y0,3,1);
+  return _ampliar(src);
+}
+
+function criarFramesZumbi() {
+  return {
+    parado:  [_desenharZumbi(0,0,0,0), _desenharZumbi(0,0,1,1)],
+    andando: [_desenharZumbi(-1,1,0,0), _desenharZumbi(0,0,1,1),
+              _desenharZumbi(1,-1,0,0), _desenharZumbi(0,0,1,1)],
+  };
+}
+
+function _desenharPorta(abertura) {
+  const src = criarOffscreen(20, 32);
+  const oc = src.getContext('2d');
+  _r(oc,[40,30,25],0,0,20,32);
+  _r(oc,[15,15,25],2,2,16,30);
+  const larg = Math.max(2, 16 - abertura * 3);
+  _r(oc,[130,85,50],2,2,larg,30); _r(oc,[100,65,35],2,2,larg,2);
+  if (larg > 6) _r(oc,[240,200,60],2+larg-3,17,2,2);
+  if (abertura === 4) _r(oc,[255,250,200],10,3,7,28);
+  return _ampliar(src);
+}
+
+function criarFramesPorta() {
+  return [0,1,2,3,4].map(i => _desenharPorta(i));
+}
+
+// Cache de sprites
+const spriteCache = {};
+function getFramesCalouro(tom, cabelo, corCabelo) {
+  const k = `calouro_${tom}_${cabelo}_${corCabelo}`;
+  if (!spriteCache[k]) spriteCache[k] = criarFramesCalouro(tom, cabelo, corCabelo);
+  return spriteCache[k];
+}
+function getFramesZumbi() {
+  if (!spriteCache.zumbi) spriteCache.zumbi = criarFramesZumbi();
+  return spriteCache.zumbi;
+}
+function getFramesPorta() {
+  if (!spriteCache.porta) spriteCache.porta = criarFramesPorta();
+  return spriteCache.porta;
+}
+
+function frameNoTempo(frames, ms=120, desl=0) {
+  return frames[Math.floor((performance.now() + desl) / ms) % frames.length];
+}
+
+function desenharSprite(frame, centroX, baseY, escalaExtra=1, espelhar=false) {
+  let w = frame.width * escalaExtra, h = frame.height * escalaExtra;
+  ctx.save();
+  if (espelhar) {
+    ctx.translate(Math.round(centroX), Math.round(baseY - h));
+    ctx.scale(-1, 1);
+    ctx.drawImage(frame, -w/2, 0, w, h);
+  } else {
+    ctx.drawImage(frame, Math.round(centroX - w/2), Math.round(baseY - h), w, h);
+  }
+  ctx.restore();
+}
+
+// =====================================================================
+// TEXTO
+// =====================================================================
+function getFonte(nome, tamanho) {
+  const f = fontes[nome] || 'serif';
+  return `${tamanho}px '${f}'`;
+}
+
+function escrever(texto, fonteNome, tamanho, cor, x, y, maxWidth) {
+  ctx.save();
+  ctx.font = getFonte(fonteNome, tamanho);
+  ctx.fillStyle = cor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (maxWidth) ctx.fillText(texto, x, y, maxWidth);
+  else ctx.fillText(texto, x, y);
+  ctx.restore();
+}
+
+function escreverQuebrado(texto, fonteNome, tamanho, cor, x, y, largMax, espacoLinha=30) {
+  ctx.save();
+  ctx.font = getFonte(fonteNome, tamanho);
+  ctx.fillStyle = cor;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const palavras = texto.split(' ');
+  let linha = '';
+  let yAtual = y;
+  for (const palavra of palavras) {
+    const teste = linha ? linha + ' ' + palavra : palavra;
+    if (ctx.measureText(teste).width <= largMax) {
+      linha = teste;
+    } else {
+      ctx.fillText(linha, x, yAtual);
+      yAtual += espacoLinha;
+      linha = palavra;
+    }
+  }
+  if (linha) { ctx.fillText(linha, x, yAtual); yAtual += espacoLinha; }
+  ctx.restore();
+  return yAtual;
+}
+
+function retangulo(x, y, w, h, cor, borda=null, bordaCor=null, raio=8) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, raio);
+  ctx.fillStyle = cor;
+  ctx.fill();
+  if (borda && bordaCor) {
+    ctx.strokeStyle = bordaCor;
+    ctx.lineWidth = borda;
+    ctx.stroke();
+  }
+}
+
+// =====================================================================
+// ESTADO DO JOGO
+// =====================================================================
+const METAS_FASE = {1:1, 2:2, 3:2, 4:3, 5:4};
+const MAX_ERROS = 3;
+const MUSICA_FASE = {1:'hbs',2:'hbs',3:'hbs',4:'hbs',5:'hbs'};
+const TITULOS_FASE = {
+  1:'SALA DE AULA', 2:'CORREDORES DO CAMPUS',
+  3:'SAIDA DE EMERGENCIA', 4:'LABORATORIO DE INFORMATICA',
+  5:'ESTACIONAMENTO - FUGA'
+};
+const FUNDO_FASE = {1:'sala2',2:'corredor3',3:'saidadeemergencia',4:'laboratorio',5:'entrada'};
+const RECADO_BILHETE = {
+  1:'Deixei a lanterna e o pé de cabra no armário da sala. Eles não conseguem pensar — só quem ainda é humano pode resolver isso:',
+  2:'Guardei o mapa dos blocos e as chaves do corredor no quadro de avisos. Só quem ainda é humano pode decifrar:',
+  3:'Tranquei o acesso interno depois da porta corta-fogo para segurar a horda. Só quem ainda é humano pode ordenar:',
+  4:'Os terminais de emergência e o rádio do resgate estão no laboratório de informática. Só quem ainda é humano pode calcular:',
+  5:'O prédio está cercado, mas deixei a chave de um carro no cofre da guarita. Só quem ainda é humano pode concluir:'
+};
+
+const HISTORIAS = {
+  2:{titulo_topo:'* FASE 1 CONCLUIDA *',titulo_cena:'PELOS CORREDORES DO CAMPUS',fundo:'corredor3',
+    paragrafos:['O cadeado do armário cedeu com um estalo seco. Lá dentro, encontrei uma lanterna tática e um pé de cabra.',
+     'Abri uma fresta da porta da sala e observei o corredor vazio. O silêncio só era quebrado por passos arrastados vindos do bloco vizinho.',
+     'Avancei rente às paredes pelos corredores do campus até encontrar o quadro de chaves próximo ao acesso do Bloco R, onde havia outro bilhete.']},
+  3:{titulo_topo:'* FASE 2 CONCLUIDA *',titulo_cena:'A PORTA CORTA-FOGO',fundo:'saidadeemergencia',
+    paragrafos:['Com a chave certa, abri o quadro e recuperei um cartão magnético de segurança e um molho de chaves.',
+     'Dois infectados surgiram na curva do corredor e avançaram tropeçando. Corri pela porta corta-fogo da saída de emergência e a fechei atrás de mim para ganhar tempo.',
+     'Na antecâmara da saída, um painel de segurança protege o acesso aos laboratórios com um novo desafio numérico.']},
+  4:{titulo_topo:'* FASE 3 CONCLUIDA *',titulo_cena:'LABORATORIO DE INFORMATICA',fundo:'laboratorio',
+    paragrafos:['A porta interna destravou, abrindo caminho até a ala dos laboratórios de informática.',
+     'Entrei rapidamente e fechei a porta. Em uma das bancadas, um monitor ainda ligado exibia um alerta de que dezenas de infectados haviam cercado as saídas a pé do campus.',
+     'Para enviar nossa localização ao resgate e abrir a passagem rumo ao estacionamento, preciso resolver os códigos do terminal.']},
+  5:{titulo_topo:'* FASE 4 CONCLUIDA *',titulo_cena:'CHAVE DE FUGA NO ESTACIONAMENTO',fundo:'entrada',
+    paragrafos:['O sinal foi enviado pelo computador do laboratório, mas pela janela vi uma multidão de zumbis cercando o prédio — era impossível escapar correndo a pé.',
+     'Lembrei que os professores guardam chaves reservas no claviculário da guarita de entrada. Se eu conseguir pegar a chave de um carro, posso atravessar o bloqueio!',
+     'Os infectados perceberam minha presença e vêm em peso. Só falta abrir o claviculário antes que eles cerquem a guarita.']}
+};
+
+const BANCO_QUESTOES = {
+  1:[
+    {enunciado:'Para abrir o armário da lanterna, forme uma senha com 1 vogal (A, E, I, O, U) seguida de 1 algarismo par (0, 2, 4, 6, 8). Quantas senhas existem?',opcoes:['10','25','20','50'],correta:1,resolucao:'PFC: 5 vogais x 5 algarismos pares = 25 senhas.'},
+    {enunciado:'O bloco tem 4 portas internas que levam a 3 escadas livres até o térreo. De quantas maneiras distintas você pode descer?',opcoes:['7','12','64','81'],correta:1,resolucao:'PFC: 4 portas x 3 escadas = 12 caminhos.'},
+    {enunciado:'O cadeado do compartimento exige 1 letra dentre {X, Y, Z} seguida de 1 dígito ímpar (1, 3, 5, 7, 9). Quantas combinações são possíveis?',opcoes:['8','15','25','125'],correta:1,resolucao:'PFC: 3 letras x 5 algarismos ímpares = 15 combinações.'},
+    {enunciado:'Para chegar à saída do corredor, você pode escolher entre 2 passarelas, 3 salas interligadas e 2 escadas. Quantos trajetos existem?',opcoes:['7','12','18','24'],correta:1,resolucao:'PFC: 2 x 3 x 2 = 12 trajetos distintos.'},
+  ],
+  2:[
+    {enunciado:'O gancho da chave no quadro corresponde ao total de anagramas da palavra SALA. Qual gancho você deve pegar?',opcoes:['24','12','6','16'],correta:1,resolucao:'Permutação com repetição (4 letras, A repete 2x): 4!/2! = 12.'},
+    {enunciado:'A senha do cofre do corredor usa todos os 4 dígitos {2, 5, 7, 9} sem repetição. Quantas senhas diferentes podem ser formadas?',opcoes:['16','24','12','256'],correta:1,resolucao:'Permutação simples: P4 = 4! = 24.'},
+    {enunciado:'Quantos anagramas distintos possui a palavra PROVA para liberar o cartão magnético?',opcoes:['60','120','24','25'],correta:1,resolucao:'5 letras distintas: P5 = 5! = 120.'},
+    {enunciado:'O painel de emergência exibe a palavra BLOCO. Quantos anagramas distintos essa palavra possui?',opcoes:['120','60','30','20'],correta:1,resolucao:'5 letras com O repetido 2 vezes: 5!/2! = 60.'},
+  ],
+  3:[
+    {enunciado:'O leitor após a porta corta-fogo pede uma sequência ordenada de 3 cartões escolhidos entre 6 disponíveis. Quantas sequências existem?',opcoes:['20','120','216','18'],correta:1,resolucao:'Arranjo simples: A(6,3) = 6×5×4 = 120.'},
+    {enunciado:'Para liberar o painel da saída de emergência, acione 1º, 2º e 3º botões entre 5 disponíveis. De quantos modos isso pode ser feito?',opcoes:['10','60','125','15'],correta:1,resolucao:'A(5,3) = 5×4×3 = 60.'},
+    {enunciado:'Um código de acesso usa 2 letras distintas dentre {W, X, Y, Z}. Quantos códigos são possíveis?',opcoes:['6','12','16','8'],correta:1,resolucao:'A(4,2) = 4×3 = 12.'},
+    {enunciado:'O terminal exige testar 2 chaves em ordem específica dentre 7 etiquetadas no painel. Quantas sequências existem?',opcoes:['21','42','49','14'],correta:1,resolucao:'A(7,2) = 7×6 = 42.'},
+  ],
+  4:[
+    {enunciado:'No laboratório de informática há 7 computadores ligados e precisamos selecionar 3 para enviar o sinal de resgate. Quantos grupos de PCs existem?',opcoes:['210','35','21','42'],correta:1,resolucao:'C(7,3) = 210/6 = 35.'},
+    {enunciado:'O servidor exige ativar simultaneamente 4 portas de rede dentre 6 disponíveis no rack. De quantas formas podemos escolher essas portas?',opcoes:['15','30','360','24'],correta:0,resolucao:'C(6,4) = C(6,2) = 15.'},
+    {enunciado:'De um conjunto de 8 cabos de rede no laboratório, 2 serão escolhidos para conectar o rádio. Quantas duplas são possíveis?',opcoes:['56','28','16','64'],correta:1,resolucao:'C(8,2) = 8×7/2 = 28.'},
+    {enunciado:'Quantos subconjuntos de 3 sensores podem ser ligados a partir de 5 sensores da sala de informática?',opcoes:['60','10','15','20'],correta:1,resolucao:'C(5,3) = 10.'},
+    {enunciado:'Na bancada há 6 pen drives de boot diferentes e precisamos selecionar 3 sem importar a ordem. Quantas escolhas existem?',opcoes:['20','120','18','36'],correta:0,resolucao:'C(6,3) = 20.'},
+    {enunciado:'Para reforçar a porta do laboratório, escolhemos 2 mesas pesadas entre 9 disponíveis. Quantas combinações são possíveis?',opcoes:['72','36','18','81'],correta:1,resolucao:'C(9,2) = 36.'},
+  ],
+  5:[
+    {enunciado:'O cofre da chave do carro exige 4 algarismos distintos de {1, 2, 3, 4, 5}, começando com ímpar e terminando com par. Quantos códigos existem?',opcoes:['36','24','60','12'],correta:0,resolucao:'Ímpares {1,3,5}: 3 opções. Pares {2,4}: 2. Meio: 3×2. Total: 3×3×2×2=36.'},
+    {enunciado:'No claviculário há 4 chaves de carros reservas e 5 chaves de salas. Escolhendo 2 de carros e 2 de salas para testar na fuga, quantos conjuntos existem?',opcoes:['16','60','120','240'],correta:1,resolucao:'C(4,2) × C(5,2) = 6×10 = 60.'},
+    {enunciado:'A etiqueta da chave do veículo é um anagrama da palavra ZUMBI que começa com vogal. Quantos anagramas assim existem?',opcoes:['48','24','120','60'],correta:0,resolucao:'Vogais {U,I}: 2 opções × 4! = 48.'},
+    {enunciado:'O alarme do carro usa 3 letras distintas de {A, B, C, D} seguidas de 2 dígitos iguais de {1, 2, 3}. Quantas senhas existem?',opcoes:['72','36','216','24'],correta:0,resolucao:'A(4,3) × 3 = 24×3 = 72.'},
+    {enunciado:'Entre 6 chaves na gaveta (2 de carros e 4 de armários), pegamos 3 chaves tendo pelo menos 1 de carro. De quantos modos isso ocorre?',opcoes:['16','20','12','18'],correta:0,resolucao:'C(6,3) - C(4,3) = 20 - 4 = 16.'},
+    {enunciado:'Quantos números de 3 algarismos distintos podemos formar com {0, 1, 2, 3, 4} para destravar o painel da guarita?',opcoes:['48','60','100','24'],correta:0,resolucao:'Centena (4 opções) × Dezena (4) × Unidade (3) = 48.'},
+    {enunciado:'Em uma corrida de 5 sobreviventes até o carro no estacionamento, quem está com a chave deve ir na frente. De quantos modos podem correr em fila?',opcoes:['24','120','60','20'],correta:0,resolucao:'1 fixo na frente × 4! = 24.'},
+    {enunciado:'Quantos anagramas da palavra CARRO terminam com consoante?',opcoes:['36','48','60','24'],correta:0,resolucao:'Total 5!/2!=60. Terminam com vogal: 2×(4!/2!)=24. Consoante: 60-24=36.'},
+  ],
+};
+
+// Estado global
+let nomePersonagem = '';
+let pronomesPersonagem = 'masculino';
+let anoVestibular = '';
+let faseAtual = 1;
+let acertosFase = 0;
+let errosTotais = 0;
+let derrotasTotais = 0;
+
+let pelePersonagem = 'branco';
+let cabeloPersonagem = 'curto';
+let corCabeloPersonagem = 'castanho';
+let selecao = 0;
+
+const OPCOES_PELE = ['branco', 'pardo', 'negro'];
+const OPCOES_CABELO = ['curto', 'rabo', 'cacheado'];
+const OPCOES_COR_CABELO = ['preto', 'loiro', 'castanho'];
+const CORES_CABELO_RGB = { preto:[25,25,30], loiro:[225,190,75], castanho:[105,65,35] };
+const TONS_PELE_RGB = { branco:[240,200,160], pardo:[190,135,90], negro:[112,72,50] };
+
+let telaAtual = 'aviso';
+let textoDigitado = '';
+let feedbackTexto = '';
+let feedbackCor = COR.BRANCO;
+let feedbackTimer = 0;
+let tempoInicioTela = 0;
+let telaAnterior = null;
+let questaoAtual = null;
+let filasQuestoes = {};
+
+function p(masc, fem) { return pronomesPersonagem === 'feminino' ? fem : masc; }
+
+// =====================================================================
+// LÓGICA DE JOGO
+// =====================================================================
+function shuffleArray(arr) {
+  const a = [...arr];
+  for (let i = a.length-1; i>0; i--) {
+    const j = Math.floor(Math.random() * (i+1));
+    [a[i],a[j]] = [a[j],a[i]];
+  }
+  return a;
+}
+
+function prepararNovaPartida(faseInicial=1, zerarDerrotas=true) {
+  faseAtual = faseInicial;
+  acertosFase = 0;
+  errosTotais = 0;
+  if (zerarDerrotas) derrotasTotais = 0;
+  feedbackTexto = '';
+  filasQuestoes = {};
+  for (const [f, lista] of Object.entries(BANCO_QUESTOES)) {
+    filasQuestoes[f] = shuffleArray(lista);
+  }
+  sortearProximaQuestao();
+}
+
+function sortearProximaQuestao() {
+  if (!filasQuestoes[faseAtual] || filasQuestoes[faseAtual].length === 0) {
+    filasQuestoes[faseAtual] = shuffleArray(BANCO_QUESTOES[faseAtual]);
+  }
+  const original = filasQuestoes[faseAtual].pop();
+  const indices = shuffleArray([0,1,2,3]);
+  questaoAtual = {
+    enunciado: original.enunciado,
+    opcoes: indices.map(i => original.opcoes[i]),
+    correta: indices.indexOf(original.correta),
+    resolucao: original.resolucao,
+  };
+}
+
+function verificarResposta(idx) {
+  if (!questaoAtual) return;
+  if (idx === questaoAtual.correta) {
+    acertosFase++;
+    feedbackTexto = 'RESPOSTA CORRETA! Trava liberada.';
+    feedbackCor = COR.VERDE;
+    feedbackTimer = 90;
+    if (acertosFase >= METAS_FASE[faseAtual]) {
+      if (faseAtual >= 5) {
+        salvarJogo();
+        tocarFaixa('policesound', 0.75);
+        setTela('vitoria');
+      } else {
+        faseAtual++;
+        acertosFase = 0;
+        salvarJogo();
+        sortearProximaQuestao();
+        tocarFaixa('ghost', 0.65);
+        setTela('transicao');
+      }
+    } else {
+      sortearProximaQuestao();
+    }
+  } else {
+    errosTotais++;
+    feedbackTexto = 'ERRO! ' + questaoAtual.resolucao;
+    feedbackCor = COR.VERMELHO;
+    feedbackTimer = 180;
+    if (errosTotais >= MAX_ERROS) {
+      derrotasTotais++;
+      salvarJogo();
+      tocarFaixa('ghost', 0.65);
+      setTela('derrota');
+    } else {
+      sortearProximaQuestao();
+    }
+  }
+}
+
+function setTela(nome) {
+  telaAtual = nome;
+  tempoInicioTela = performance.now();
+  atualizarControlesMobile();
+}
+
+function avancarIntro() {
+  if (telaAtual === 'intro_1') { pararFaixa(); tocarEfeito('scream', 0.85); setTela('intro_2'); }
+  else if (telaAtual === 'intro_2') setTela('intro_3');
+  else if (telaAtual === 'intro_3') { tocarFaixa(MUSICA_FASE[1], 0.65); setTela('jogo'); }
+}
+
+// Save/Load com localStorage
+function salvarJogo() {
+  try {
+    localStorage.setItem('escape_utfpr_save', JSON.stringify({
+      nome: nomePersonagem, pronomes: pronomesPersonagem, ano: anoVestibular,
+      fase: faseAtual, derrotas: derrotasTotais,
+      pele: pelePersonagem, cabelo: cabeloPersonagem, cor_cabelo: corCabeloPersonagem,
+    }));
+  } catch(e) {}
+}
+
+function carregarJogo() {
+  try {
+    const raw = localStorage.getItem('escape_utfpr_save');
+    if (!raw) return false;
+    const d = JSON.parse(raw);
+    nomePersonagem = d.nome || '';
+    pronomesPersonagem = d.pronomes || 'masculino';
+    anoVestibular = d.ano || '';
+    derrotasTotais = parseInt(d.derrotas) || 0;
+    pelePersonagem = OPCOES_PELE.includes(d.pele) ? d.pele : 'branco';
+    cabeloPersonagem = OPCOES_CABELO.includes(d.cabelo) ? d.cabelo : 'curto';
+    corCabeloPersonagem = OPCOES_COR_CABELO.includes(d.cor_cabelo) ? d.cor_cabelo : 'castanho';
+    const fase = Math.max(1, Math.min(5, parseInt(d.fase) || 1));
+    prepararNovaPartida(fase, false);
+    return true;
+  } catch(e) { return false; }
+}
+
+// =====================================================================
+// CENAS DE SPRITE ANIMADO
+// =====================================================================
+function framesJogador() { return getFramesCalouro(pelePersonagem, cabeloPersonagem, corCabeloPersonagem); }
+
+function cenaCorrendo() {
+  const t = performance.now();
+  const volta = LARGURA + 400;
+  const xC = (t * 0.15) % volta - 200;
+  const xZ = (t * 0.15 - 260) % volta - 200;
+  desenharSprite(frameNoTempo(getFramesZumbi().andando, 200), xZ, 650);
+  desenharSprite(frameNoTempo(framesJogador().andando, 90), xC, 650);
+}
+
+function cenaVitoria() {
+  const t = performance.now() - tempoInicioTela;
+  const x = -50 + t * 0.13;
+  const baseY = 470;
+  const prog = Math.max(0, Math.min(1, (x-760)/240));
+  desenharSprite(getFramesPorta()[Math.min(4, Math.floor(prog*5))], 1090, baseY);
+  const xZ = Math.min(x-320, 770);
+  if (xZ > -60) {
+    const andando = (x-320) < 770;
+    desenharSprite(frameNoTempo(getFramesZumbi()[andando?'andando':'parado'], 220), xZ, baseY);
+  }
+  if (x < 1085) desenharSprite(frameNoTempo(framesJogador().andando, 100), x, baseY);
+}
+
+function cenaDerrota() {
+  const t = performance.now() - tempoInicioTela;
+  const baseY = 470;
+  desenharSprite(frameNoTempo(framesJogador().parado, 400), 420, baseY);
+  for (let i=0; i<3; i++) {
+    const alvo = 540 + i*85;
+    const xZ = Math.max(alvo, 1050 + i*90 - t*0.07);
+    const estado = xZ > alvo ? 'andando' : 'parado';
+    desenharSprite(frameNoTempo(getFramesZumbi()[estado], 260, i*90), xZ, baseY, 1, true);
+  }
+}
+
+// =====================================================================
+// BOTÃO DE SOM
+// =====================================================================
+const BTN_SOM = {x: LARGURA-175, y:18, w:150, h:38};
+let mousePos = {x:0, y:0};
+
+function desenharBotaoSom() {
+  const hover = hitTest(BTN_SOM, mousePos);
+  retangulo(BTN_SOM.x, BTN_SOM.y, BTN_SOM.w, BTN_SOM.h,
+    hover ? '#343c4a' : COR.CINZA_PAINEL,
+    2, hover ? COR.AMARELO : (somAtivo ? COR.VERDE : COR.VERMELHO), 8);
+  escrever(somAtivo ? 'SOM: ON (M)' : 'SOM: OFF (M)', 'OldNewspaper', 18,
+    somAtivo ? COR.VERDE : COR.VERMELHO,
+    BTN_SOM.x + BTN_SOM.w/2, BTN_SOM.y + BTN_SOM.h/2);
+}
+
+function hitTest(r, p2) {
+  return p2.x >= r.x && p2.x <= r.x+r.w && p2.y >= r.y && p2.y <= r.y+r.h;
+}
+
+// Botões de resposta
+function getBotoesOpcoes() {
+  return [0,1,2,3].map(i => ({x:650, y:168+i*88, w:495, h:74, idx:i}));
+}
+
+// Botões de aparência
+function getBotoesAparencia() {
+  const rows = [];
+  for (let r=0; r<3; r++) {
+    rows.push([0,1,2].map(c => ({x:300+c*115, y:190+r*110, w:88, h:72, row:r, col:c})));
+  }
+  return rows;
+}
+
+// =====================================================================
+// RENDER PRINCIPAL
+// =====================================================================
+function render() {
+  if (feedbackTimer > 0) feedbackTimer--;
+
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, LARGURA, ALTURA);
+
+  if (telaAtual !== telaAnterior) {
+    telaAnterior = telaAtual;
+    tempoInicioTela = performance.now();
+  }
+
+  switch(telaAtual) {
+
+    // 1. AVISO
+    case 'aviso':
+      desenharFundo('sala2', 9, 195);
+      escrever('AVISO', 'Punk', 84, COR.BRANCO, 600, 170);
+      escrever('Este jogo é uma obra de ficção.', 'OldNewspaper', 38, COR.BRANCO, 600, 300);
+      escrever('Qualquer semelhança com a realidade', 'OldNewspaper', 38, COR.BRANCO, 600, 350);
+      escrever('(e com zumbis de verdade) é mera coincidência.', 'OldNewspaper', 38, COR.BRANCO, 600, 395);
+      escrever('TOQUE OU PRESSIONE QUALQUER TECLA PARA CONTINUAR', 'Dirt', 28, COR.BRANCO, 600, 520);
+      break;
+
+    // 2. MENU
+    case 'menu':
+      desenharFundo('entrada', 8, 180);
+      escrever('CALOUROS', 'Punk', 84, COR.BRANCO, 600, 130);
+      escrever('N - NOVO JOGO', 'OldNewspaper', 38, COR.BRANCO, 600, 290);
+      escrever('C - CARREGAR JOGO', 'OldNewspaper', 38, COR.BRANCO, 600, 360);
+      escrever('ESC - SAIR', 'OldNewspaper', 38, COR.BRANCO, 600, 430);
+      if (feedbackTimer > 0 && feedbackTexto) escrever(feedbackTexto, 'OldNewspaper', 22, feedbackCor, 600, 490);
+      cenaCorrendo();
+      break;
+
+    // 3. NOME
+    case 'nome':
+      desenharFundo('sala2', 9, 195);
+      escrever('SEU NOME', 'Punk', 58, COR.AMARELO, 600, 130);
+      escrever('Como você se chama?', 'OldNewspaper', 38, COR.BRANCO, 600, 260);
+      retangulo(300,320,600,68,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,8);
+      {const cursor = Math.floor(performance.now()/450)%2===0?'_':'';
+      escrever(textoDigitado+cursor,'OldNewspaper',38,COR.BRANCO,600,354);}
+      escrever('ENTER / BOTÃO - SEGUIR','Dirt',28,COR.CINZA_CLARO,600,490);
+      escrever('ESC - VOLTAR','Dirt',28,COR.CINZA_CLARO,600,540);
+      break;
+
+    // 4. PRONOMES
+    case 'pronomes':
+      desenharFundo('sala2', 9, 195);
+      escrever('PRONOMES','Punk',58,COR.AMARELO,600,130);
+      escrever(`Como devemos nos referir a ${nomePersonagem}?`,'OldNewspaper',30,COR.BRANCO,600,235);
+      escrever('1 - MASCULINO','OldNewspaper',30,pronomesPersonagem==='masculino'?COR.AMARELO:COR.BRANCO,600,325);
+      escrever('2 - FEMININO','OldNewspaper',30,pronomesPersonagem==='feminino'?COR.AMARELO:COR.BRANCO,600,385);
+      escrever('ENTER - SEGUIR','Dirt',28,COR.CINZA_CLARO,600,500);
+      escrever('ESC - VOLTAR','Dirt',28,COR.CINZA_CLARO,600,550);
+      break;
+
+    // 5. ANO
+    case 'ano':
+      desenharFundo('sala2', 9, 195);
+      escrever('INGRESSO UTFPR','Punk',58,COR.AMARELO,600,130);
+      escrever('Em que ano você entrou na UTFPR?','OldNewspaper',38,COR.BRANCO,600,260);
+      retangulo(450,320,300,68,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,8);
+      {const cursor=Math.floor(performance.now()/450)%2===0?'_':'';
+      escrever(textoDigitado+cursor,'OldNewspaper',38,COR.BRANCO,600,354);}
+      escrever('ENTER - SEGUIR','Dirt',28,COR.CINZA_CLARO,600,490);
+      escrever('ESC - VOLTAR','Dirt',28,COR.CINZA_CLARO,600,540);
+      break;
+
+    // 6. APARÊNCIA
+    case 'aparencia': {
+      desenharFundo('sala2', 9, 195);
+      escrever('VISUAL','Punk',58,COR.AMARELO,600,90);
+      const rotulos = ['Tom de pele','Cabelo','Cor do cabelo'];
+      const indAtual = [
+        OPCOES_PELE.indexOf(pelePersonagem),
+        OPCOES_CABELO.indexOf(cabeloPersonagem),
+        OPCOES_COR_CABELO.indexOf(corCabeloPersonagem),
+      ];
+      const bApar = getBotoesAparencia();
+      for (let r=0; r<3; r++) {
+        const yIt = 226+r*110;
+        const ativo = selecao===r;
+        ctx.save();
+        ctx.font = getFonte('OldNewspaper',28);
+        ctx.fillStyle = ativo?COR.AMARELO:COR.BRANCO;
+        ctx.textAlign='left';ctx.textBaseline='middle';
+        ctx.fillText(rotulos[r]+':',75,yIt);
+        ctx.restore();
+        for (let c=0; c<3; c++) {
+          const b = bApar[r][c];
+          const sel = indAtual[r]===c;
+          retangulo(b.x,b.y,b.w,b.h,COR.CINZA_PAINEL,sel?4:2,
+            sel?COR.AMARELO:(ativo?COR.BRANCO:COR.BORDA_PAINEL),8);
+          if (r===0) {
+            const pc = TONS_PELE_RGB[OPCOES_PELE[c]];
+            retangulo(b.x+8,b.y+8,b.w-16,b.h-16,rgb(pc),0,null,6);
+          } else if (r===2) {
+            const cc = CORES_CABELO_RGB[OPCOES_COR_CABELO[c]];
+            retangulo(b.x+8,b.y+8,b.w-16,b.h-16,rgb(cc),0,null,6);
+          } else {
+            // Miniatura do sprite de cabelo
+            const frs = getFramesCalouro(pelePersonagem, OPCOES_CABELO[c], corCabeloPersonagem);
+            const fr = frs.parado[0];
+            ctx.drawImage(fr, 4*ESCALA_SPR, 0, 13*ESCALA_SPR, 10*ESCALA_SPR,
+              b.x+10, b.y+10, b.w-20, b.h-20);
+          }
+          escrever(OPCOES_CABELO[c]||OPCOES_PELE[c]||OPCOES_COR_CABELO[c],'OldNewspaper',0,
+            'transparent',0,0); // sem texto, só visual
+        }
+      }
+      // Preview
+      retangulo(740,175,340,315,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,10);
+      desenharSprite(frameNoTempo(framesJogador().parado,350),910,460,2);
+      escrever('SETAS - ALTERAR   ENTER - SEGUIR','Dirt',28,COR.CINZA_CLARO,600,560);
+      escrever('ESC - VOLTAR','Dirt',28,COR.CINZA_CLARO,600,610);
+      break;
+    }
+
+    // 7. INTRO 1
+    case 'intro_1':
+      desenharFundo('sala2',7,160);
+      escrever('A CALMARIA','Punk',58,COR.AMARELO,600,85);
+      retangulo(95,150,1010,360,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,10);
+      escreverQuebrado(
+        `Estava muito feliz. Havia sido ${p('aprovado','aprovada')} no vestibular no ano de ${anoVestibular}. ` +
+        'A sala estava cheia, o professor se apresentou e começamos a nos apresentar.',
+        'OldNewspaper',28,COR.BRANCO,135,225,930,46);
+      escrever('ENTER / TOQUE - SEGUIR','Dirt',28,COR.AMARELO,600,585);
+      break;
+
+    // 7b. INTRO 2
+    case 'intro_2':
+      desenharFundo('sala2',7,175);
+      escrever('O ALTO-FALANTE','Punk',58,COR.VERMELHO,600,85);
+      retangulo(95,150,1010,360,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,10);
+      {let yp = escreverQuebrado('De repente, um som metálico ecoou pelo corredor, seguido por barulhos secos e gritos abafados.',
+        'OldNewspaper',28,COR.BRANCO,135,195,930,42);
+      yp = escreverQuebrado('Uma voz tensa anunciou no alto-falante:','OldNewspaper',28,COR.CINZA_CLARO,135,yp+10,930,42);
+      escreverQuebrado('"Estamos enfrentando problemas. Por favor, esvaziem os prédios imediatamente."','OldNewspaper',28,COR.AMARELO,135,yp+8,930,42);}
+      escrever('ENTER / TOQUE - SEGUIR','Dirt',28,COR.AMARELO,600,585);
+      break;
+
+    // 7c. INTRO 3
+    case 'intro_3':
+      desenharFundo('escada1',7,165);
+      escrever('A DESCOBERTA','Punk',58,COR.VERMELHO,600,85);
+      retangulo(95,150,1010,360,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,10);
+      {let yp = escreverQuebrado('Desci as escadas às pressas e congelei ao olhar pela janela no patamar.',
+        'OldNewspaper',28,COR.BRANCO,135,200,930,44);
+      escreverQuebrado('Lá fora no jardim e pelo corredor de acesso, havia pessoas cambaleando, pálidas e com feridas abertas. Não sabia como descrever aquilo. Eram zumbis. ZUMBIS?!',
+        'OldNewspaper',28,COR.BRANCO,135,yp+14,930,44);}
+      escrever('ENTER / TOQUE - SEGUIR','Dirt',28,COR.AMARELO,600,585);
+      break;
+
+    // 8. JOGO
+    case 'jogo': {
+      desenharFundo(FUNDO_FASE[faseAtual]);
+      // Painel esquerdo
+      retangulo(35,65,575,585,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,10);
+      {ctx.save();
+      ctx.font = getFonte('Dirt',30);
+      ctx.fillStyle = COR.AMARELO;
+      ctx.textAlign='left';ctx.textBaseline='top';
+      ctx.fillText(`FASE ${faseAtual}: ${TITULOS_FASE[faseAtual]}`,58,80);
+      ctx.font = getFonte('OldNewspaper',20);
+      ctx.fillStyle = COR.CINZA_CLARO;
+      ctx.fillText(`${nomePersonagem} | Etapa: ${acertosFase}/${METAS_FASE[faseAtual]} | Erros: ${errosTotais}/${MAX_ERROS} | Derrotas: ${derrotasTotais}`,58,126);
+      ctx.restore();}
+      // Bilhete
+      retangulo(55,162,535,305,COR.PAPEL,2,'#968b6e',6);
+      {ctx.save();
+      ctx.font = getFonte('OldNewspaper',20);
+      ctx.fillStyle = COR.VERMELHO;
+      ctx.textAlign='left';ctx.textBaseline='top';
+      ctx.fillText('BILHETE DO PROFESSOR:',75,174);
+      ctx.restore();}
+      let yQ = escreverQuebrado(RECADO_BILHETE[faseAtual],'Tequila',21,COR.TINTA,75,208,495,25);
+      escreverQuebrado(`"${questaoAtual?.enunciado||''}"`, 'Tequila',21,'#0f2350',75,yQ+6,495,25);
+      // Sprites
+      desenharSprite(frameNoTempo(framesJogador().parado,320),210,628);
+      desenharSprite(frameNoTempo(getFramesZumbi().andando,260),440,628,1,true);
+      // Painel direito
+      retangulo(630,65,535,585,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,10);
+      escrever('CLIQUE / TOQUE NA RESPOSTA','Dirt',28,COR.AMARELO,897,100);
+      escrever('Escolha a alternativa correta para prosseguir:','OldNewspaper',20,COR.CINZA_CLARO,897,135);
+      const bOp = getBotoesOpcoes();
+      for (const b of bOp) {
+        const hover = hitTest(b, mousePos);
+        retangulo(b.x,b.y,b.w,b.h,
+          hover?'#343c4a':'#262a32',2,hover?COR.AMARELO:COR.BORDA_PAINEL,8);
+        ctx.save();
+        ctx.font = getFonte('OldNewspaper',28);
+        ctx.fillStyle = COR.BRANCO;
+        ctx.textAlign='left';ctx.textBaseline='middle';
+        ctx.fillText(`${b.idx+1}) ${questaoAtual?.opcoes[b.idx]||''}`, b.x+26, b.y+b.h/2);
+        ctx.restore();
+      }
+      if (feedbackTimer > 0 && feedbackTexto)
+        escreverQuebrado(feedbackTexto,'OldNewspaper',20,feedbackCor,650,535,500,24);
+      break;
+    }
+
+    // 9. TRANSIÇÃO
+    case 'transicao': {
+      const hist = HISTORIAS[faseAtual];
+      if (hist) {
+        desenharFundo(hist.fundo,7,170);
+        escrever(hist.titulo_topo,'Punk',58,COR.VERDE,600,75);
+        escrever(hist.titulo_cena,'Dirt',30,COR.AMARELO,600,132);
+        retangulo(95,170,1010,365,COR.CINZA_PAINEL,2,COR.BORDA_PAINEL,10);
+        let yH=198;
+        for (const par of hist.paragrafos)
+          yH = escreverQuebrado(par,'OldNewspaper',26,COR.BRANCO,130,yH,940,36)+10;
+        escrever(`ENTER / TOQUE - SEGUIR PARA A FASE ${faseAtual}`,'Dirt',28,COR.AMARELO,600,595);
+      }
+      break;
+    }
+
+    // 10. VITÓRIA
+    case 'vitoria':
+      desenharFundo('entrada',7,175);
+      escrever('ESCAPOU DA UTFPR!','Punk',58,COR.VERDE,600,90);
+      escrever('O carro ligou de primeira! Acelerei pelo estacionamento rompendo o cerco dos zumbis.','OldNewspaper',26,COR.BRANCO,600,175);
+      escrever('Logo na avenida encontrei as viaturas da polícia — a ajuda chegou, eu escapei!','OldNewspaper',26,COR.BRANCO,600,220);
+      escrever(`${nomePersonagem} (${anoVestibular}) | Tentativas refeitas: ${derrotasTotais}`,'OldNewspaper',22,COR.AMARELO,600,268);
+      cenaVitoria();
+      escrever('R - JOGAR NOVAMENTE','Dirt',28,COR.BRANCO,600,555);
+      escrever('ESC - MENU PRINCIPAL','Dirt',28,COR.CINZA_CLARO,600,610);
+      break;
+
+    // 11. DERROTA
+    case 'derrota':
+      desenharFundo(FUNDO_FASE[faseAtual]);
+      escrever('FIM DE JOGO','Punk',58,COR.VERMELHO,600,90);
+      escrever(`${p('O calouro','A caloura')} ${nomePersonagem}`,'OldNewspaper',26,COR.BRANCO,600,170);
+      escrever(`não conseguiu escapar a tempo e foi ${p('cercado','cercada')} pela horda.`,'OldNewspaper',26,COR.BRANCO,600,215);
+      escrever(`Derrotas acumuladas: ${derrotasTotais}`,'OldNewspaper',22,COR.AMARELO,600,255);
+      cenaDerrota();
+      escrever('R - TENTAR NOVAMENTE (FASE ATUAL)','Dirt',28,COR.BRANCO,600,555);
+      escrever('ESC - MENU','Dirt',28,COR.CINZA_CLARO,600,610);
+      break;
+  }
+
+  desenharBotaoSom();
+  requestAnimationFrame(render);
+}
+
+// =====================================================================
+// EVENTOS DE TECLADO
+// =====================================================================
+document.addEventListener('keydown', e => {
+  // Som - tecla M (menos em campo nome)
+  if (e.key === 'm' || e.key === 'M') {
+    if (telaAtual !== 'nome') { alternarSom(); return; }
+  }
+
+  switch(telaAtual) {
+    case 'aviso': setTela('menu'); break;
+
+    case 'menu':
+      if (e.key==='n'||e.key==='N') { textoDigitado=''; selecao=0; feedbackTexto=''; setTela('nome'); }
+      else if (e.key==='c'||e.key==='C') {
+        if (carregarJogo()) { tocarFaixa(MUSICA_FASE[faseAtual],0.65); setTela('jogo'); }
+        else { feedbackTexto='Nenhum jogo salvo encontrado.'; feedbackCor=COR.VERMELHO; feedbackTimer=120; }
+      }
+      else if (e.key==='Escape') { /* web: não fechar */ feedbackTexto='(Pressione N para novo jogo)'; feedbackCor=COR.AMARELO; feedbackTimer=120; }
+      break;
+
+    case 'nome':
+      if (e.key==='Escape') setTela('menu');
+      else if (e.key==='Enter') {
+        if (textoDigitado.trim()) { nomePersonagem=textoDigitado.trim(); textoDigitado=''; setTela('pronomes'); }
+      }
+      else if (e.key==='Backspace') textoDigitado=textoDigitado.slice(0,-1);
+      else if (e.key.length===1 && textoDigitado.length<20) textoDigitado+=e.key;
+      break;
+
+    case 'pronomes':
+      if (e.key==='Escape') { textoDigitado=nomePersonagem; setTela('nome'); }
+      else if (e.key==='1') pronomesPersonagem='masculino';
+      else if (e.key==='2') pronomesPersonagem='feminino';
+      else if (e.key==='ArrowUp'||e.key==='ArrowLeft') pronomesPersonagem='masculino';
+      else if (e.key==='ArrowDown'||e.key==='ArrowRight') pronomesPersonagem='feminino';
+      else if (e.key==='Enter') { textoDigitado=anoVestibular; setTela('ano'); }
+      break;
+
+    case 'ano':
+      if (e.key==='Escape') setTela('pronomes');
+      else if (e.key==='Enter') {
+        if (textoDigitado.trim()) { anoVestibular=textoDigitado.trim(); textoDigitado=''; selecao=0; setTela('aparencia'); }
+      }
+      else if (e.key==='Backspace') textoDigitado=textoDigitado.slice(0,-1);
+      else if (/^\d$/.test(e.key) && textoDigitado.length<4) textoDigitado+=e.key;
+      break;
+
+    case 'aparencia':
+      if (e.key==='Escape') { textoDigitado=anoVestibular; setTela('ano'); }
+      else if (e.key==='ArrowUp'||e.key==='w') selecao=(selecao-1+3)%3;
+      else if (e.key==='ArrowDown'||e.key==='s') selecao=(selecao+1)%3;
+      else if (e.key==='ArrowLeft'||e.key==='a') ciclarAparencia(selecao,-1);
+      else if (e.key==='ArrowRight'||e.key==='d') ciclarAparencia(selecao,1);
+      else if (e.key==='Enter') {
+        prepararNovaPartida(1,true); salvarJogo();
+        tocarFaixa('talking',1.0); setTela('intro_1');
+      }
+      break;
+
+    case 'intro_1': case 'intro_2': case 'intro_3':
+      if (e.key==='Enter'||e.key===' ') avancarIntro();
+      break;
+
+    case 'jogo':
+      if (e.key==='Escape') { tocarFaixa('mystery',0.65); setTela('menu'); }
+      else if (e.key==='1') verificarResposta(0);
+      else if (e.key==='2') verificarResposta(1);
+      else if (e.key==='3') verificarResposta(2);
+      else if (e.key==='4') verificarResposta(3);
+      break;
+
+    case 'transicao':
+      if (e.key==='Enter'||e.key===' ') { tocarFaixa(MUSICA_FASE[faseAtual],0.65); setTela('jogo'); }
+      break;
+
+    case 'vitoria':
+      if (e.key==='r'||e.key==='R') { prepararNovaPartida(1,true); salvarJogo(); tocarFaixa(MUSICA_FASE[1],0.65); setTela('jogo'); }
+      else if (e.key==='Escape') { tocarFaixa('mystery',0.65); setTela('menu'); }
+      break;
+
+    case 'derrota':
+      if (e.key==='r'||e.key==='R') { prepararNovaPartida(faseAtual,false); tocarFaixa(MUSICA_FASE[faseAtual],0.65); setTela('jogo'); }
+      else if (e.key==='Escape') { tocarFaixa('mystery',0.65); setTela('menu'); }
+      break;
+  }
+  e.preventDefault();
+}, {passive:false});
+
+// =====================================================================
+// EVENTOS DE MOUSE
+// =====================================================================
+function getCanvasPos(evt) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = LARGURA / rect.width;
+  const scaleY = ALTURA / rect.height;
+  return {
+    x: (evt.clientX - rect.left) * scaleX,
+    y: (evt.clientY - rect.top)  * scaleY,
+  };
+}
+
+canvas.addEventListener('mousemove', e => { mousePos = getCanvasPos(e); });
+
+canvas.addEventListener('click', e => {
+  getAudioCtx(); // unlock audio on first interaction
+  const pos = getCanvasPos(e);
+
+  if (hitTest(BTN_SOM, pos)) { alternarSom(); return; }
+
+  switch(telaAtual) {
+    case 'aviso': setTela('menu'); break;
+    case 'menu':
+      // Botões clicáveis no menu
+      if (pos.y > 265 && pos.y < 330) { textoDigitado=''; selecao=0; setTela('nome'); }
+      else if (pos.y > 335 && pos.y < 400) {
+        if (carregarJogo()) { tocarFaixa(MUSICA_FASE[faseAtual],0.65); setTela('jogo'); }
+        else { feedbackTexto='Nenhum jogo salvo encontrado.'; feedbackCor=COR.VERMELHO; feedbackTimer=120; }
+      }
+      break;
+    case 'intro_1': case 'intro_2': case 'intro_3':
+      avancarIntro(); break;
+    case 'transicao':
+      tocarFaixa(MUSICA_FASE[faseAtual],0.65); setTela('jogo'); break;
+    case 'pronomes':
+      if (pos.y > 300 && pos.y < 360) pronomesPersonagem='masculino';
+      else if (pos.y > 360 && pos.y < 420) pronomesPersonagem='feminino';
+      else if (pos.y > 475) { textoDigitado=anoVestibular; setTela('ano'); }
+      break;
+    case 'aparencia': {
+      const bApar = getBotoesAparencia();
+      for (const linha of bApar) {
+        for (const b of linha) {
+          if (hitTest(b, pos)) {
+            selecao = b.row;
+            if (b.row===0) pelePersonagem=OPCOES_PELE[b.col];
+            else if (b.row===1) cabeloPersonagem=OPCOES_CABELO[b.col];
+            else corCabeloPersonagem=OPCOES_COR_CABELO[b.col];
+          }
+        }
+      }
+      // Botão confirmar (área inferior)
+      if (pos.y > 540) { prepararNovaPartida(1,true); salvarJogo(); tocarFaixa('talking',1.0); setTela('intro_1'); }
+      break;
+    }
+    case 'jogo': {
+      const bOp = getBotoesOpcoes();
+      for (const b of bOp) {
+        if (hitTest(b, pos)) { verificarResposta(b.idx); break; }
+      }
+      break;
+    }
+    case 'vitoria':
+      if (pos.y > 530 && pos.y < 580) { prepararNovaPartida(1,true); salvarJogo(); tocarFaixa(MUSICA_FASE[1],0.65); setTela('jogo'); }
+      else if (pos.y > 585) { tocarFaixa('mystery',0.65); setTela('menu'); }
+      break;
+    case 'derrota':
+      if (pos.y > 530 && pos.y < 580) { prepararNovaPartida(faseAtual,false); tocarFaixa(MUSICA_FASE[faseAtual],0.65); setTela('jogo'); }
+      else if (pos.y > 585) { tocarFaixa('mystery',0.65); setTela('menu'); }
+      break;
+    case 'nome':
+      if (pos.y > 460) {
+        if (textoDigitado.trim()) { nomePersonagem=textoDigitado.trim(); textoDigitado=''; setTela('pronomes'); }
+      }
+      break;
+    case 'ano':
+      if (pos.y > 460) {
+        if (textoDigitado.trim()) { anoVestibular=textoDigitado.trim(); textoDigitado=''; selecao=0; setTela('aparencia'); }
+      }
+      break;
+  }
+});
+
+// =====================================================================
+// TOUCH — celular/tablet
+// =====================================================================
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  getAudioCtx();
+  const t = e.touches[0];
+  const pos = getCanvasPos(t);
+  mousePos = pos;
+
+  // Simular click
+  const ev = new MouseEvent('click', {clientX: t.clientX, clientY: t.clientY});
+  canvas.dispatchEvent(ev);
+}, {passive:false});
+
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  mousePos = getCanvasPos(e.touches[0]);
+}, {passive:false});
+
+// =====================================================================
+// APARÊNCIA — ciclar
+// =====================================================================
+function ciclarAparencia(idx, passo) {
+  if (idx===0) pelePersonagem = OPCOES_PELE[(OPCOES_PELE.indexOf(pelePersonagem)+passo+OPCOES_PELE.length)%OPCOES_PELE.length];
+  else if (idx===1) cabeloPersonagem = OPCOES_CABELO[(OPCOES_CABELO.indexOf(cabeloPersonagem)+passo+OPCOES_CABELO.length)%OPCOES_CABELO.length];
+  else corCabeloPersonagem = OPCOES_COR_CABELO[(OPCOES_COR_CABELO.indexOf(corCabeloPersonagem)+passo+OPCOES_COR_CABELO.length)%OPCOES_COR_CABELO.length];
+}
+
+// =====================================================================
+// CONTROLES MOBILE (teclado virtual)
+// =====================================================================
+function atualizarControlesMobile() {
+  const div = document.getElementById('mobileControls');
+  div.innerHTML = '';
+
+  function btn(label, fn) {
+    const b = document.createElement('button');
+    b.className = 'mobileBtn';
+    b.textContent = label;
+    b.addEventListener('touchstart', e => { e.preventDefault(); fn(); getAudioCtx(); }, {passive:false});
+    b.addEventListener('click', fn);
+    div.appendChild(b);
+  }
+
+  switch(telaAtual) {
+    case 'aviso': btn('▶ Continuar', ()=>setTela('menu')); break;
+    case 'menu':
+      btn('Novo Jogo', ()=>{ textoDigitado=''; selecao=0; setTela('nome'); });
+      btn('Carregar', ()=>{ if(carregarJogo()){tocarFaixa(MUSICA_FASE[faseAtual],0.65);setTela('jogo');}else{feedbackTexto='Sem save.';feedbackCor=COR.VERMELHO;feedbackTimer=120;} });
+      break;
+    case 'nome':
+      btn('⌫', ()=>{ textoDigitado=textoDigitado.slice(0,-1); });
+      btn('Confirmar', ()=>{ if(textoDigitado.trim()){nomePersonagem=textoDigitado.trim();textoDigitado='';setTela('pronomes');} });
+      // Teclado simplificado
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZ '.split('').forEach(c => {
+        if (c===' ') { btn('_spc_', ()=>{if(textoDigitado.length<20)textoDigitado+=' ';}); return; }
+        btn(c, ()=>{ if(textoDigitado.length<20) textoDigitado+=c; });
+      });
+      break;
+    case 'pronomes':
+      btn('Masculino', ()=>pronomesPersonagem='masculino');
+      btn('Feminino', ()=>pronomesPersonagem='feminino');
+      btn('▶ Seguir', ()=>{ textoDigitado=anoVestibular; setTela('ano'); });
+      break;
+    case 'ano':
+      '0123456789'.split('').forEach(c => btn(c, ()=>{ if(textoDigitado.length<4) textoDigitado+=c; }));
+      btn('⌫', ()=>textoDigitado=textoDigitado.slice(0,-1));
+      btn('Confirmar', ()=>{ if(textoDigitado.trim()){anoVestibular=textoDigitado.trim();textoDigitado='';selecao=0;setTela('aparencia');} });
+      break;
+    case 'aparencia':
+      btn('← Pele', ()=>ciclarAparencia(0,-1)); btn('Pele →', ()=>ciclarAparencia(0,1));
+      btn('← Cabelo', ()=>ciclarAparencia(1,-1)); btn('Cabelo →', ()=>ciclarAparencia(1,1));
+      btn('← Cor', ()=>ciclarAparencia(2,-1)); btn('Cor →', ()=>ciclarAparencia(2,1));
+      btn('▶ Jogar!', ()=>{ prepararNovaPartida(1,true);salvarJogo();tocarFaixa('talking',1.0);setTela('intro_1'); });
+      break;
+    case 'intro_1': case 'intro_2': case 'intro_3':
+      btn('▶ Continuar', ()=>avancarIntro()); break;
+    case 'transicao':
+      btn('▶ Próxima Fase', ()=>{ tocarFaixa(MUSICA_FASE[faseAtual],0.65);setTela('jogo'); }); break;
+    case 'jogo':
+      [0,1,2,3].forEach(i => btn(`${i+1}`, ()=>verificarResposta(i)));
+      btn('🔊', ()=>alternarSom());
+      btn('Menu', ()=>{ tocarFaixa('mystery',0.65);setTela('menu'); });
+      break;
+    case 'vitoria':
+      btn('Jogar Novamente', ()=>{ prepararNovaPartida(1,true);salvarJogo();tocarFaixa(MUSICA_FASE[1],0.65);setTela('jogo'); });
+      btn('Menu', ()=>{ tocarFaixa('mystery',0.65);setTela('menu'); });
+      break;
+    case 'derrota':
+      btn('Tentar Novamente', ()=>{ prepararNovaPartida(faseAtual,false);tocarFaixa(MUSICA_FASE[faseAtual],0.65);setTela('jogo'); });
+      btn('Menu', ()=>{ tocarFaixa('mystery',0.65);setTela('menu'); });
+      break;
+  }
+}
+
+// =====================================================================
+// INICIALIZAÇÃO
+// =====================================================================
+async function init() {
+  await carregarFontes();
+  document.getElementById('loading').style.display = 'none';
+  canvas.style.display = 'block';
+  tocarFaixa('mystery', 0.65);
+  atualizarControlesMobile();
+  requestAnimationFrame(render);
+}
+
+init();
+</script>
+</body>
+</html>
