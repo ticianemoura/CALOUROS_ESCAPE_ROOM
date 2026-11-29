@@ -5,7 +5,7 @@ Sobreviva ao surto zumbi respondendo questões de matemática!
 
 ## 🎮 Jogar Online
 
-> **[▶ Clique aqui para jogar](https://SEU_USUARIO.github.io/ESCAPE_ROOM_WEB/)**  
+> **[▶ Clique aqui para jogar](https://ticianemoura.github.io/ESCAPE_ROOM_WEB/)**  
 
 Funciona em **desktop**, **Android** e **iOS** diretamente no navegador — sem instalar nada.
 
@@ -45,49 +45,7 @@ ESCAPE_ROOM_WEB/
 ├── .github/workflows/
 │   └── deploy.yml          ← Deploy automático no GitHub Pages
 └── README.md
-```
 
----
-
-## 🚀 Publicar no GitHub Pages
-
-### 1. Crie o repositório no GitHub
-```bash
-cd ESCAPE_ROOM_WEB
-git init
-git add .
-git commit -m "feat: versão web do Escape UTFPR"
-git branch -M main
-git remote add origin https://github.com/SEU_USUARIO/ESCAPE_ROOM_WEB.git
-git push -u origin main
-```
-
-### 2. Ative o GitHub Pages
-1. Acesse **Settings → Pages** no seu repositório
-2. Em **Source**, selecione **GitHub Actions**
-3. O workflow `deploy.yml` vai publicar automaticamente a cada `git push`
-
-Após alguns minutos, seu jogo estará disponível em:  
-`https://SEU_USUARIO.github.io/ESCAPE_ROOM_WEB/`
-
----
-
-## 🔊 Conversão de Áudio (MP3 → OGG)
-
-Os arquivos `.mp3` precisam ser convertidos para `.ogg` para máxima compatibilidade com navegadores móveis.  
-Use o script [`converter_audio.bat`](converter_audio.bat) ou converta manualmente com **ffmpeg**:
-
-```bash
-# Instale ffmpeg: https://ffmpeg.org/download.html
-ffmpeg -i hbs.mp3       hbs.ogg
-ffmpeg -i mystery.mp3   mystery.ogg
-ffmpeg -i intensedoor.mp3 intensedoor.ogg
-ffmpeg -i policesound.mp3 policesound.ogg
-```
-
-Ou use o site online gratuito: [cloudconvert.com/mp3-to-ogg](https://cloudconvert.com/mp3-to-ogg)
-
----
 
 ## 🛠️ Tecnologias
 
