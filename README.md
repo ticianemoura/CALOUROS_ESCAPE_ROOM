@@ -5,7 +5,7 @@ Sobreviva ao surto zumbi respondendo questões de matemática!
 
 ## 🎮 Jogar Online
 
-> **[▶ Clique aqui para jogar](https://SEU_USUARIO.github.io/ESCAPE_ROOM_WEB/)**  
+> **[▶ Clique aqui para jogar](https://ticianemoura.github.io/CALOUROS_ESCAPE_ROOM/)**  
 
 Funciona em **desktop**, **Android** e **iOS** diretamente no navegador — sem instalar nada.
 
