@@ -6,7 +6,6 @@ Sobreviva ao surto zumbi respondendo questões de matemática!
 ## 🎮 Jogar Online
 
 > **[▶ Clique aqui para jogar](https://SEU_USUARIO.github.io/ESCAPE_ROOM_WEB/)**  
-> _(substitua `SEU_USUARIO` pelo seu usuário do GitHub)_
 
 Funciona em **desktop**, **Android** e **iOS** diretamente no navegador — sem instalar nada.
 
