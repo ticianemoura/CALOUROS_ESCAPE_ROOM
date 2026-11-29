@@ -84,10 +84,6 @@ canvas.height = ALTURA;
  function isMobile() {
   return window.innerWidth <= 900;
 }
-
-// Escala para caber na tela
-function resizeCanvas() {
-
 // Escala para caber na tela
 function resizeCanvas() {
   const scaleX = window.innerWidth / LARGURA;
@@ -1030,8 +1026,8 @@ function render() {
       ctx.textAlign='left';ctx.textBaseline='top';
       ctx.fillText('BILHETE DO PROFESSOR:',75,174);
       ctx.restore();}
-      let yQ = escreverQuebrado(RECADO_BILHETE[faseAtual],'Tequila',21,COR.TINTA,75,208,495,25);
-      escreverQuebrado(`"${questaoAtual?.enunciado||''}"`, 'Tequila',21,'#0f2350',75,yQ+6,495,25);
+     let yQ = escreverQuebrado(RECADO_BILHETE[faseAtual], isMobile() ? 'OldNewspaper' : 'Tequila', 21, COR.TINTA, 75, 208, 495, 25);
+      escreverQuebrado(`"${questaoAtual?.enunciado||''}"`, isMobile() ? 'OldNewspaper' : 'Tequila', isMobile() ? 22 : 21, '#0f2350', 75, yQ+6, 495, 25);
       // Sprites
       desenharSprite(frameNoTempo(framesJogador().parado,320),210,628);
       desenharSprite(frameNoTempo(getFramesZumbi().andando,260),440,628,1,true);
